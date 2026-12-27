@@ -308,4 +308,46 @@ h1 {
   text-align: center;
   padding: 48px 0;
 }
+
+/* On phones the action buttons would squeeze the details column to nothing,
+   so the card becomes a single vertical stack. */
+@media (max-width: 640px) {
+  .topbar {
+    flex-wrap: wrap;
+    gap: 10px;
+  }
+
+  .brand {
+    width: 100%;
+  }
+
+  .topbar .btn {
+    width: 100%;
+  }
+
+  .card {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 10px;
+    padding: 12px;
+  }
+
+  .title {
+    gap: 6px 10px;
+  }
+
+  .actions {
+    justify-content: flex-start;
+    gap: 8px;
+  }
+
+  .actions .btn {
+    flex: 1 1 auto;
+    padding: 9px 10px;
+  }
+
+  .path {
+    word-break: break-all;
+  }
+}
 </style>

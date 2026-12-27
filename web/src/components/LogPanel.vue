@@ -141,4 +141,25 @@ h3 {
   word-break: break-all;
   color: var(--fg-dim);
 }
+
+@media (max-width: 640px) {
+  .drawer {
+    width: 100vw;
+  }
+
+  header {
+    padding: 12px 14px;
+  }
+
+  .toolbar {
+    padding: 8px 14px;
+    gap: 10px;
+    flex-wrap: wrap;
+  }
+
+  .log {
+    padding: 10px 14px;
+    font-size: 11.5px;
+  }
+}
 </style>
