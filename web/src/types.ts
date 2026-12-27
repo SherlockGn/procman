@@ -21,6 +21,7 @@ export interface ProcView {
   uptime_secs: number | null
   cpu: number | null
   memory_bytes: number | null
+  ports: number[]
 }
 
 export interface FsEntry {

@@ -106,7 +106,7 @@ function save() {
           type="number"
           min="1"
           max="65535"
-          placeholder="e.g. 8080 — display only; the process name links to http://host:port"
+          placeholder="e.g. 8080 — fallback for the name link when no listening port is detected"
         />
         <span v-if="portError" class="error-text port-error">{{ portError }}</span>
       </label>

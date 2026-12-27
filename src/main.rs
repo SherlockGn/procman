@@ -2,6 +2,7 @@ mod api;
 mod cli;
 mod db;
 mod manager;
+mod ports;
 
 use std::net::SocketAddr;
 use std::path::PathBuf;

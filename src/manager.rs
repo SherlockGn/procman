@@ -76,13 +76,16 @@ pub struct ProcView {
     pub cpu: Option<f32>,
     /// Recent resident memory usage in bytes.
     pub memory_bytes: Option<u64>,
+    /// TCP ports currently being listened on by the process or its children.
+    pub ports: Vec<u16>,
 }
 
 /// Latest resource sample for a running process, keyed by pid.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct ProcStats {
     pub cpu: f32,
     pub memory_bytes: u64,
+    pub ports: Vec<u16>,
 }
 
 struct Inner {
@@ -146,6 +149,7 @@ impl Manager {
                 if !sys_pids.is_empty() {
                     sys.refresh_processes(ProcessesToUpdate::Some(&sys_pids), true);
                 }
+                let ports = crate::ports::listening_ports(&pids);
                 let mut map = HashMap::new();
                 for pid in &pids {
                     if let Some(proc_) = sys.process(Pid::from_u32(*pid)) {
@@ -154,6 +158,7 @@ impl Manager {
                             ProcStats {
                                 cpu: proc_.cpu_usage(),
                                 memory_bytes: proc_.memory(),
+                                ports: ports.get(pid).cloned().unwrap_or_default(),
                             },
                         );
                     }
@@ -451,7 +456,7 @@ impl Manager {
         };
         let uptime = started_at.map(|s| (Utc::now() - s).num_seconds());
         let stats = if state == State::Running {
-            pid.and_then(|p| self.inner.stats.lock().unwrap().get(&p).copied())
+            pid.and_then(|p| self.inner.stats.lock().unwrap().get(&p).cloned())
         } else {
             None
         };
@@ -471,8 +476,9 @@ impl Manager {
             error,
             started_at: started_at.map(|s| s.to_rfc3339()),
             uptime_secs: uptime,
-            cpu: stats.map(|s| s.cpu),
-            memory_bytes: stats.map(|s| s.memory_bytes),
+            cpu: stats.as_ref().map(|s| s.cpu),
+            memory_bytes: stats.as_ref().map(|s| s.memory_bytes),
+            ports: stats.map(|s| s.ports).unwrap_or_default(),
         }
     }
 

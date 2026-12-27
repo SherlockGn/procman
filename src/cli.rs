@@ -473,9 +473,17 @@ fn cmd_list() -> Result<()> {
                     .as_u64()
                     .map(|v| v.to_string())
                     .unwrap_or_else(|| "-".to_string()),
-                p["port"]
-                    .as_u64()
-                    .map(|v| v.to_string())
+                p["ports"]
+                    .as_array()
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(Value::as_u64)
+                            .map(|v| v.to_string())
+                            .collect::<Vec<_>>()
+                            .join(",")
+                    })
+                    .filter(|s| !s.is_empty())
+                    .or_else(|| p["port"].as_u64().map(|v| v.to_string()))
                     .unwrap_or_else(|| "-".to_string()),
                 uptime,
                 cpu,

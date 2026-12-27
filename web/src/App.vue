@@ -76,8 +76,15 @@ function mem(bytes: number): string {
   return `${Math.round(bytes / 1024)} KB`
 }
 
+// Detected listening ports first; fall back to the manually configured port.
+function procPorts(p: ProcView): number[] {
+  if (p.ports && p.ports.length) return p.ports
+  return p.port ? [p.port] : []
+}
+
 function procUrl(p: ProcView): string {
-  return `http://${window.location.hostname}:${p.port}/`
+  const ports = procPorts(p)
+  return `http://${window.location.hostname}:${ports[0] ?? p.port}/`
 }
 
 onMounted(() => {
@@ -113,7 +120,7 @@ onBeforeUnmount(() => {
           <div class="title">
             <span class="dot" :class="p.state"></span>
             <a
-              v-if="p.port"
+              v-if="procPorts(p).length"
               class="name-link"
               :href="procUrl(p)"
               target="_blank"
@@ -123,7 +130,7 @@ onBeforeUnmount(() => {
               <strong>{{ p.name }}</strong>
             </a>
             <strong v-else>{{ p.name }}</strong>
-            <span v-if="p.port" class="muted small">:{{ p.port }}</span>
+            <span v-if="procPorts(p).length" class="muted small">:{{ procPorts(p).join(', ') }}</span>
             <span class="state" :class="p.state">{{ p.state }}</span>
             <span v-if="p.pid" class="muted small">pid {{ p.pid }}</span>
             <span v-if="p.state === 'running'" class="muted small">up {{ uptime(p) }}</span>
