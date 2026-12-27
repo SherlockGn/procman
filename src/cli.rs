@@ -29,6 +29,7 @@ pub fn run(args: &[String]) -> Result<()> {
         }
         "list" | "ls" | "ps" | "status" => cmd_list(),
         "start" => cmd_start(&args[1..]),
+        "serve" => cmd_serve(&args[1..]),
         "stop" => cmd_lifecycle("stop", &args[1..]),
         "restart" => cmd_lifecycle("restart", &args[1..]),
         "delete" | "rm" | "del" => cmd_delete(&args[1..]),
@@ -56,6 +57,8 @@ USAGE:
         --auto-restart            restart automatically when it exits
         -- <args...>              everything after -- is passed as arguments
     procman stop <id|name>        stop a process
+    procman serve <folder> --port <port> [--name <name>]
+                                  serve a folder of static files on its own port
     procman restart <id|name>     restart a process
     procman delete <id|name>      remove a process (aliases: rm, del)
     procman logs <id|name> [-f] [-n N]
@@ -433,9 +436,9 @@ fn cmd_list() -> Result<()> {
         return Ok(());
     }
     let headers = [
-        "ID", "NAME", "STATE", "PID", "PORT", "UPTIME", "CPU", "MEM", "AUTO", "EXE",
+        "ID", "NAME", "TYPE", "STATE", "PID", "PORT", "UPTIME", "CPU", "MEM", "AUTO", "PATH",
     ];
-    let rows: Vec<[String; 10]> = procs
+    let rows: Vec<[String; 11]> = procs
         .iter()
         .map(|p| {
             let id = p["id"].as_str().unwrap_or("");
@@ -468,6 +471,11 @@ fn cmd_list() -> Result<()> {
             [
                 short(id).to_string(),
                 p["name"].as_str().unwrap_or("").to_string(),
+                if p["kind"].as_str() == Some("static") {
+                    "static".to_string()
+                } else {
+                    "exe".to_string()
+                },
                 state.to_string(),
                 p["pid"]
                     .as_u64()
@@ -493,7 +501,11 @@ fn cmd_list() -> Result<()> {
                 } else {
                     "no".to_string()
                 },
-                p["exe_path"].as_str().unwrap_or("").to_string(),
+                if p["kind"].as_str() == Some("static") {
+                    p["root"].as_str().unwrap_or("").to_string()
+                } else {
+                    p["exe_path"].as_str().unwrap_or("").to_string()
+                },
             ]
         })
         .collect();
@@ -695,6 +707,71 @@ fn cmd_start(rest: &[String]) -> Result<()> {
             // Don't leave a half-added process behind if it can't start.
             let _ = http("DELETE", &format!("/api/processes/{id}"), None);
             bail!("failed to start '{name}': {e}");
+        }
+    }
+}
+
+fn cmd_serve(rest: &[String]) -> Result<()> {
+    let mut dir: Option<String> = None;
+    let mut name: Option<String> = None;
+    let mut port: Option<u16> = None;
+    let mut i = 0;
+    while i < rest.len() {
+        let a = rest[i].as_str();
+        match a {
+            "--name" => name = Some(take_value(rest, &mut i, a)?),
+            "--port" => {
+                let v = take_value(rest, &mut i, a)?;
+                let p: u16 = v.parse().context("invalid port number")?;
+                if p == 0 {
+                    bail!("port must be between 1 and 65535");
+                }
+                port = Some(p);
+            }
+            other if other.starts_with('-') => bail!("unknown option '{other}'"),
+            other => {
+                if dir.is_some() {
+                    bail!("unexpected argument '{other}'");
+                }
+                dir = Some(other.to_string());
+            }
+        }
+        i += 1;
+    }
+    let Some(dir) = dir else {
+        bail!("usage: procman serve <folder> --port <port> [--name <name>]");
+    };
+    let Some(port) = port else {
+        bail!("a port is required: procman serve <folder> --port <port>");
+    };
+    ensure_daemon()?;
+    let root = std::path::absolute(&dir).with_context(|| format!("resolving path '{dir}'"))?;
+    if !root.is_dir() {
+        bail!("not a folder: {}", root.display());
+    }
+    let body = json!({
+        "name": name.unwrap_or_default(),
+        "kind": "static",
+        "exe_path": "",
+        "root": root.to_string_lossy(),
+        "port": port,
+        "args": [],
+        "envs": [],
+        "cwd": null,
+        "auto_restart": false,
+    });
+    let created = api("POST", "/api/processes", Some(&body))?;
+    let id = created["id"].as_str().unwrap_or_default().to_string();
+    let site = created["name"].as_str().unwrap_or_default().to_string();
+    match api("POST", &format!("/api/processes/{id}/start"), None) {
+        Ok(_) => {
+            println!("serving {site} ({}) at http://localhost:{port}/", short(&id));
+            Ok(())
+        }
+        Err(e) => {
+            // Don't leave a half-added site behind if it can't start.
+            let _ = http("DELETE", &format!("/api/processes/{id}"), None);
+            bail!("failed to serve '{}': {e}", root.display());
         }
     }
 }

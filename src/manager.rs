@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 
 use chrono::{DateTime, Utc};
 
-use crate::db::{self, EnvVar, ProcConfig};
+use crate::db::{self, EnvVar, ProcConfig, ProcKind};
 
 /// Logical state of a managed process.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -59,7 +59,11 @@ impl Default for Runtime {
 pub struct ProcView {
     pub id: String,
     pub name: String,
+    /// "exe" for a spawned program, "static" for a folder served by ProcMan.
+    pub kind: String,
     pub exe_path: String,
+    /// The folder served by a static site.
+    pub root: Option<String>,
     pub port: Option<u16>,
     pub args: Vec<String>,
     pub envs: Vec<EnvVar>,
@@ -80,6 +84,13 @@ pub struct ProcView {
     pub ports: Vec<u16>,
 }
 
+/// A static site served by ProcMan itself.
+struct StaticServer {
+    /// Stops the server when the process is stopped.
+    stop: Option<tokio::sync::oneshot::Sender<()>>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
 /// Latest resource sample for a running process, keyed by pid.
 #[derive(Debug, Clone)]
 pub struct ProcStats {
@@ -91,6 +102,7 @@ pub struct ProcStats {
 struct Inner {
     db: Mutex<rusqlite::Connection>,
     runtime: Mutex<HashMap<String, Runtime>>,
+    static_servers: Mutex<HashMap<String, StaticServer>>,
     logs_dir: PathBuf,
     restart_guard: Mutex<HashMap<String, (std::time::Instant, u32)>>,
     stats: Mutex<HashMap<u32, ProcStats>>,
@@ -121,6 +133,7 @@ impl Manager {
             inner: Arc::new(Inner {
                 db: Mutex::new(db),
                 runtime: Mutex::new(HashMap::new()),
+                static_servers: Mutex::new(HashMap::new()),
                 logs_dir,
                 restart_guard: Mutex::new(HashMap::new()),
                 stats: Mutex::new(HashMap::new()),
@@ -194,15 +207,26 @@ impl Manager {
     }
 
     pub fn create(&self, new: db::NewProc) -> Result<ProcConfig> {
+        let kind = new.kind;
+        let root = new
+            .root
+            .map(|r| r.trim().to_string())
+            .filter(|r| !r.is_empty());
+        let exe_path = new.exe_path.trim().to_string();
         let name = if new.name.trim().is_empty() {
-            derive_name(&new.exe_path)
+            match kind {
+                ProcKind::Static => root.as_deref().map(folder_name).unwrap_or_default(),
+                ProcKind::Exe => derive_name(&exe_path),
+            }
         } else {
             new.name.trim().to_string()
         };
         let cfg = ProcConfig {
             id: uuid::Uuid::new_v4().to_string(),
             name,
-            exe_path: new.exe_path.trim().to_string(),
+            kind,
+            exe_path,
+            root,
             port: new.port.filter(|&p| p != 0),
             args: new.args.into_iter().filter(|a| !a.is_empty()).collect(),
             envs: new
@@ -214,8 +238,20 @@ impl Manager {
             auto_restart: new.auto_restart,
             created_at: Utc::now().to_rfc3339(),
         };
-        if cfg.exe_path.is_empty() {
-            return Err(anyhow!("executable path is required"));
+        match cfg.kind {
+            ProcKind::Static => {
+                if cfg.root.is_none() {
+                    return Err(anyhow!("a folder is required for a static site"));
+                }
+                if cfg.port.is_none() {
+                    return Err(anyhow!("a port is required for a static site"));
+                }
+            }
+            ProcKind::Exe => {
+                if cfg.exe_path.is_empty() {
+                    return Err(anyhow!("executable path is required"));
+                }
+            }
         }
         let conn = self.inner.db.lock().unwrap();
         db::insert(&conn, &cfg)?;
@@ -230,10 +266,16 @@ impl Manager {
                 cfg.name = v.trim().to_string();
             }
         }
+        if let Some(v) = upd.kind {
+            cfg.kind = v;
+        }
         if let Some(v) = upd.exe_path {
             if !v.trim().is_empty() {
                 cfg.exe_path = v.trim().to_string();
             }
+        }
+        if let Some(v) = upd.root {
+            cfg.root = v.map(|r| r.trim().to_string()).filter(|r| !r.is_empty());
         }
         if let Some(v) = upd.port {
             cfg.port = v.filter(|&p| p != 0);
@@ -278,6 +320,10 @@ impl Manager {
                     return Err(anyhow!("process is already running"));
                 }
             }
+        }
+
+        if cfg.kind == ProcKind::Static {
+            return self.start_static(id, &cfg);
         }
 
         let exe = PathBuf::from(&cfg.exe_path);
@@ -341,7 +387,98 @@ impl Manager {
         Ok(())
     }
 
+    /// Serve a folder of static files from ProcMan itself.
+    fn start_static(&self, id: &str, cfg: &ProcConfig) -> Result<()> {
+        let root = cfg
+            .root
+            .clone()
+            .ok_or_else(|| anyhow!("a folder is required for a static site"))?;
+        let dir = PathBuf::from(&root);
+        if !dir.is_dir() {
+            let msg = format!("folder not found: {root}");
+            self.set_failed(id, msg.clone());
+            return Err(anyhow!(msg));
+        }
+        let port = cfg
+            .port
+            .ok_or_else(|| anyhow!("a port is required for a static site"))?;
+
+        // Bind before reporting success so a busy port is an error right away.
+        let listener = match std::net::TcpListener::bind(("0.0.0.0", port)) {
+            Ok(l) => l,
+            Err(e) => {
+                let msg = format!("failed to bind port {port}: {e}");
+                self.set_failed(id, msg.clone());
+                return Err(anyhow!(msg));
+            }
+        };
+        let _ = listener.set_nonblocking(true);
+
+        let (stop_tx, stop_rx) = tokio::sync::oneshot::channel::<()>();
+        let app = crate::static_site::router(dir);
+        let log_path = self.log_path(id);
+        let thread = std::thread::spawn(move || {
+            let rt = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
+                Ok(rt) => rt,
+                Err(e) => {
+                    append_line(&log_path, &format!("failed to start runtime: {e}\n"));
+                    return;
+                }
+            };
+            rt.block_on(async move {
+                let listener = match tokio::net::TcpListener::from_std(listener) {
+                    Ok(l) => l,
+                    Err(e) => {
+                        append_line(&log_path, &format!("failed to use listener: {e}\n"));
+                        return;
+                    }
+                };
+                let server = axum::serve(listener, app)
+                    .with_graceful_shutdown(async move {
+                        let _ = stop_rx.await;
+                    });
+                let _ = server.await;
+            });
+        });
+
+        self.inner
+            .static_servers
+            .lock()
+            .unwrap()
+            .insert(id.to_string(), StaticServer {
+                stop: Some(stop_tx),
+                thread: Some(thread),
+            });
+
+        {
+            let mut rt = self.inner.runtime.lock().unwrap();
+            let entry = rt.entry(id.to_string()).or_default();
+            entry.state = State::Running;
+            entry.pid = None;
+            entry.exit_code = None;
+            entry.error = None;
+            entry.started_at = Some(Utc::now());
+            entry.child = None;
+        }
+        Ok(())
+    }
+
     pub fn stop(&self, id: &str) -> Result<()> {
+        // A static site is served inside this process, so it has to be
+        // shut down separately from the spawned children.
+        let server = {
+            let mut servers = self.inner.static_servers.lock().unwrap();
+            servers.remove(id)
+        };
+        if let Some(mut server) = server {
+            if let Some(tx) = server.stop.take() {
+                let _ = tx.send(());
+            }
+            if let Some(handle) = server.thread.take() {
+                let _ = handle.join();
+            }
+        }
+
         let child = {
             let mut rt = self.inner.runtime.lock().unwrap();
             rt.entry(id.to_string()).or_default().child.take()
@@ -460,10 +597,23 @@ impl Manager {
         } else {
             None
         };
+        // A static site runs inside this process, so there is no child pid to
+        // inspect: the port comes from the configuration instead.
+        let ports = if cfg.kind == ProcKind::Static {
+            if state == State::Running {
+                cfg.port.into_iter().collect()
+            } else {
+                Vec::new()
+            }
+        } else {
+            stats.as_ref().map(|s| s.ports.clone()).unwrap_or_default()
+        };
         ProcView {
             id: cfg.id,
             name: cfg.name,
+            kind: cfg.kind.as_str().to_string(),
             exe_path: cfg.exe_path,
+            root: cfg.root,
             port: cfg.port,
             args: cfg.args,
             envs: cfg.envs,
@@ -478,7 +628,7 @@ impl Manager {
             uptime_secs: uptime,
             cpu: stats.as_ref().map(|s| s.cpu),
             memory_bytes: stats.as_ref().map(|s| s.memory_bytes),
-            ports: stats.map(|s| s.ports).unwrap_or_default(),
+            ports,
         }
     }
 
@@ -503,6 +653,14 @@ fn derive_name(exe: &str) -> String {
         .file_stem()
         .map(|s| s.to_string_lossy().to_string())
         .unwrap_or_else(|| exe.to_string())
+}
+
+/// Name of a folder, used as the default name of a static site.
+fn folder_name(dir: &str) -> String {
+    Path::new(dir)
+        .file_name()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_else(|| dir.to_string())
 }
 
 /// Spawn a thread that copies a child stream into the log file.

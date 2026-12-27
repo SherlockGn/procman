@@ -130,6 +130,7 @@ onBeforeUnmount(() => {
               <strong>{{ p.name }}</strong>
             </a>
             <strong v-else>{{ p.name }}</strong>
+            <span class="kind">{{ p.kind === 'static' ? 'static site' : 'executable' }}</span>
             <span v-if="procPorts(p).length" class="muted small">:{{ procPorts(p).join(', ') }}</span>
             <span class="state" :class="p.state">{{ p.state }}</span>
             <span v-if="p.pid" class="muted small">pid {{ p.pid }}</span>
@@ -144,7 +145,7 @@ onBeforeUnmount(() => {
               exit {{ p.exit_code }}
             </span>
           </div>
-          <code class="path">{{ p.exe_path }}</code>
+          <code class="path">{{ p.kind === 'static' ? p.root : p.exe_path }}</code>
           <div v-if="p.args.length" class="meta">
             <span class="muted small">args</span>
             <code>{{ p.args.join(' ') }}</code>
@@ -257,6 +258,15 @@ h1 {
   font-size: 11.5px;
   color: var(--muted);
   word-break: break-all;
+}
+.kind {
+  font-size: 10.5px;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--fg-dim);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 1px 5px;
 }
 .meta {
   margin-top: 4px;

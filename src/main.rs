@@ -3,6 +3,7 @@ mod cli;
 mod db;
 mod manager;
 mod ports;
+mod static_site;
 
 use std::net::SocketAddr;
 use std::path::PathBuf;

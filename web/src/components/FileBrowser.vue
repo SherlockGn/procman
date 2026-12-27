@@ -3,6 +3,14 @@ import { onMounted, ref } from 'vue'
 import { api } from '../api'
 import type { FsEntry, FsListing } from '../types'
 
+const props = withDefaults(
+  defineProps<{
+    /** 'file' picks a file, 'dir' picks a folder. */
+    mode?: 'file' | 'dir'
+  }>(),
+  { mode: 'file' },
+)
+
 const emit = defineEmits<{ (e: 'select', path: string): void }>()
 
 const listing = ref<FsListing>({ path: '', parent: null, dirs: [], files: [] })
@@ -22,8 +30,15 @@ async function load(path: string) {
 }
 
 function open(entry: FsEntry) {
-  if (entry.is_dir) load(entry.path)
-  else emit('select', entry.path)
+  if (entry.is_dir) {
+    load(entry.path)
+  } else {
+    emit('select', entry.path)
+  }
+}
+
+function pickCurrent() {
+  if (listing.value.path) emit('select', listing.value.path)
 }
 
 onMounted(() => {
@@ -40,6 +55,13 @@ function up() {
     <div class="browser-bar">
       <button class="btn small" @click="up" :disabled="listing.parent === null">Up</button>
       <code class="browser-path">{{ listing.path || 'Drives' }}</code>
+      <button
+        v-if="mode === 'dir' && listing.path"
+        class="btn small primary"
+        @click="pickCurrent"
+      >
+        Select this folder
+      </button>
     </div>
 
     <p v-if="error" class="error-text">{{ error }}</p>
@@ -48,7 +70,7 @@ function up() {
       <li v-for="d in listing.dirs" :key="d.path">
         <button class="link" @click="open(d)">📁 {{ d.name }}</button>
       </li>
-      <li v-for="f in listing.files" :key="f.path">
+      <li v-for="f in listing.files" :key="f.path" v-show="mode === 'file'">
         <button class="link" @click="open(f)">▫ {{ f.name }}</button>
       </li>
     </ul>

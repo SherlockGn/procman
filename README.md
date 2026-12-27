@@ -6,6 +6,7 @@ binary, so the whole thing ships as a single `.exe`.
 
 - Add / edit / delete managed programs
 - Start / stop / restart, with a live status (pid, uptime, exit code, CPU, memory)
+- Serve a folder of static files on its own port — no extra runtime needed
 - Optional display-only port per process; clicking the name opens http://host:port
 - Per-process argument list and environment variable list
 - Background execution: no console window, detached from the terminal
@@ -39,6 +40,7 @@ first CLI command and keeps running afterwards.
 procman list                       # auto-starts the hidden daemon if needed
 procman start C:\app\server.exe --name web --arg --port --arg 3000 --env RUST_LOG=info
 procman start web                  # start an existing process by name or id
+procman serve C:\www\site --port 8081   # serve a folder of static files
 procman logs web -f                # follow logs
 procman stop web
 procman restart web
@@ -49,9 +51,10 @@ procman kill                       # stop all managed processes and the daemon
 | Command | Description |
 | ------- | ----------- |
 | `procman` | ensure the daemon is running and print status |
-| `procman list` (`ls`, `ps`, `status`) | table: id, name, state, pid, uptime, auto-restart, exe |
+| `procman list` (`ls`, `ps`, `status`) | table: id, name, type, state, pid, port, uptime, auto-restart, path |
 | `procman start <exe> [options]` | add a process and start it: `--name`, `--cwd`, `--arg V` (repeatable), `--env K=V` (repeatable), `--port P`, `--auto-restart`, `-- <args...>` |
 | `procman start <id\|name>` | start an already registered process |
+| `procman serve <folder> --port P [--name N]` | add a static site (folder served by ProcMan) and start it |
 | `procman stop <id\|name>` | stop it (kills the process tree) |
 | `procman restart <id\|name>` | stop then start |
 | `procman delete <id\|name>` (`rm`) | stop and remove the process and its log file |
@@ -72,6 +75,37 @@ name. The daemon is spawned with `CREATE_NO_WINDOW` and its output goes to
 
 State is persisted in SQLite (`procman.db`). Log files are rotated at 8 MB
 (previous file is kept as `<id>.log.1`).
+
+## Static sites
+
+Besides executables, a managed entry can be a **static site**: a folder whose
+files ProcMan serves itself on a port of its own. No Node.js, Python or any
+other runtime has to be installed on the machine that holds the files.
+
+Add one in the web UI with *Add process → Type: Static folder*, pick the folder
+with *Browse*, and give it a port. From the command line:
+
+```bash
+procman serve C:\www\site --port 8081
+procman stop site        # stops the server
+procman delete site
+```
+
+A static site appears in the same list as the other processes, with the type
+`static` and the served folder in the path column. The name links to the site.
+
+How the server behaves:
+
+- `/` serves `index.html` of the folder; a subfolder serves its own
+  `index.html`.
+- A folder without `index.html` gets a plain listing of its files.
+- Unknown routes without a file extension fall back to `index.html`, so single
+  page apps work.
+- Content types are guessed from the file name.
+- Requests that try to leave the served folder (`..` in the path) are rejected
+  with 404.
+- The port must be free; if the bind fails, the entry is marked `failed` with
+  the error message.
 
 ## Development
 
@@ -106,13 +140,17 @@ whatever was last built by `npm run build`.
 | GET    | `/api/status`                     | Daemon pid and data directory    |
 | POST   | `/api/shutdown`                   | Stop all processes and exit the daemon |
 
+The body of `POST /api/processes` and `PUT /api/processes/{id}` accepts
+`kind` (`"exe"` or `"static"`), `root` (the folder of a static site) and
+`port`. A static site needs `root` and `port`; an executable needs `exe_path`.
+
 ## Notes
 
 **Log flushing.** Child stdout/stderr are pipes, so programs that use C-style
 full buffering when not attached to a console (older C tools, `ping.exe`,
 Python without `-u`) will not show output until their buffer fills or the
 process exits. Workarounds: set `PYTHONUNBUFFERED=1` in the environment
-variable list, or pass `-u` in the argument list. Rust, Node.js and Go programs
+variable list, or pass `-u` in the argument list. Rust, Node.js and Java programs
 flush per line and are unaffected.
 
 **Stopping.** `stop` runs `taskkill /PID <pid> /T /F`, which terminates the

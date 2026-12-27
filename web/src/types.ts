@@ -6,7 +6,9 @@ export interface EnvVar {
 export interface ProcView {
   id: string
   name: string
+  kind: 'exe' | 'static'
   exe_path: string
+  root: string | null
   port: number | null
   args: string[]
   envs: EnvVar[]
@@ -39,7 +41,9 @@ export interface FsListing {
 
 export interface ProcPayload {
   name: string
+  kind: 'exe' | 'static'
   exe_path: string
+  root: string | null
   port: number | null
   args: string[]
   envs: EnvVar[]
