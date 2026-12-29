@@ -20,16 +20,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install Rust (gnu toolchain)
-        uses: dtolnay/rust-toolchain@master
-        with:
-          toolchain: stable-x86_64-pc-windows-gnu
-
-      - name: Install MSYS2 (mingw-w64 gcc)
-        uses: msys2/setup-msys2@v2
-        with:
-          install: mingw-w64-x86_64-gcc
-          update: true
+      # The default toolchain on windows-latest is the MSVC one; the release
+      # binary links the CRT statically, so it stays a single standalone exe.
+      - uses: dtolnay/rust-toolchain@stable
 
       - uses: actions/setup-node@v4
         with:
@@ -45,9 +38,10 @@ jobs:
           npm run build
 
       - name: Build
-        shell: msys2 {0}
+        shell: bash
+        env:
+          RUSTFLAGS: -C target-feature=+crt-static
         run: |
-          export PATH="/mingw64/bin:$PATH"
           TAG="$(git rev-parse --short HEAD)"
           sed -i "s/^version = \".*\"/version = \"$TAG\"/" Cargo.toml
           cargo build --release
