@@ -30,6 +30,14 @@ cargo build --release  # emits target/release/procman.exe
 The resulting `target/release/procman.exe` is standalone — it only depends on
 Windows system DLLs.
 
+## Download
+
+Prebuilt binaries are published as GitHub releases. Every push to `main`
+publishes a new release tagged with the short commit id; the fixed `latest`
+tag always points at the newest build.
+
+https://github.com/SherlockGn/procman/releases/latest/download/procman.exe
+
 ## Run
 
 ProcMan runs as a hidden background daemon; the same `procman.exe` is also the

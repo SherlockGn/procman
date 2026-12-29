@@ -68,10 +68,13 @@ fn ok_json<T: Serialize>(value: T) -> Response {
 // ---- handlers ------------------------------------------------------------
 
 async fn status(State(st): State<AppState>) -> Response {
+    let (cpu, memory_bytes) = st.mgr.daemon_stats();
     ok_json(serde_json::json!({
         "ok": true,
         "pid": std::process::id(),
         "data_dir": st.mgr.data_dir().to_string_lossy(),
+        "cpu": cpu,
+        "memory_bytes": memory_bytes,
     }))
 }
 

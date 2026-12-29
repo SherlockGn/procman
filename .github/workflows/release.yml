@@ -1,0 +1,89 @@
+name: Release
+
+# Every push to main publishes a release:
+#   - tag and version are the short commit id
+#   - all old releases are deleted, except the fixed "latest" tag
+#   - the "latest" release always points at the newest build, so
+#     releases/latest/download/procman.exe keeps working forever
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust (gnu toolchain)
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: stable-x86_64-pc-windows-gnu
+
+      - name: Install MSYS2 (mingw-w64 gcc)
+        uses: msys2/setup-msys2@v2
+        with:
+          install: mingw-w64-x86_64-gcc
+          update: true
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Build the web UI
+        shell: bash
+        run: |
+          cd web
+          npm ci
+          npm run build
+
+      - name: Build
+        shell: msys2 {0}
+        run: |
+          export PATH="/mingw64/bin:$PATH"
+          TAG="$(git rev-parse --short HEAD)"
+          sed -i "s/^version = \".*\"/version = \"$TAG\"/" Cargo.toml
+          cargo build --release
+          BIN="$(find target -name 'procman.exe' -path '*release*' | head -1)"
+          if [ -z "$BIN" ]; then echo 'build produced no exe' >&2; exit 1; fi
+          cp "$BIN" procman.exe
+          echo "built $TAG from $BIN"
+
+      - name: Delete old releases
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          # Everything except the fixed "latest" tag is removed.
+          gh release list --limit 100 --json tagName --jq '.[].tagName' | while read -r tag; do
+            if [ "$tag" != "latest" ]; then
+              gh release delete "$tag" --yes --cleanup-tags || true
+            fi
+          done
+
+      - name: Publish release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="$(git rev-parse --short HEAD)"
+          gh release create "$TAG" procman.exe --title "$TAG" --notes "Build $TAG" --target "$GITHUB_SHA"
+
+          # The fixed "latest" tag always points at the newest build, so the
+          # download URL stays valid forever.
+          gh release delete latest --yes --cleanup-tags || true
+          gh release create latest procman.exe --title "latest" \
+            --notes "Latest build $TAG" --target "$GITHUB_SHA"
+
+      - name: Upload workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: procman-${{ github.sha }}
+          path: procman.exe

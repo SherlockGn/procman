@@ -6,6 +6,9 @@ import LogPanel from './components/LogPanel.vue'
 import type { ProcPayload, ProcView } from './types'
 
 const procs = ref<ProcView[]>([])
+const daemon = ref<{ pid: number; cpu: number | null; memory_bytes: number | null } | null>(
+  null,
+)
 const error = ref('')
 const notice = ref('')
 const showForm = ref(false)
@@ -24,7 +27,9 @@ function flash(msg: string) {
 
 async function refresh() {
   try {
-    procs.value = await api.list()
+    const [list, st] = await Promise.all([api.list(), api.status()])
+    procs.value = list
+    daemon.value = { pid: st.pid, cpu: st.cpu, memory_bytes: st.memory_bytes }
     error.value = ''
   } catch (e) {
     error.value = e instanceof Error ? e.message : String(e)
@@ -49,6 +54,10 @@ function openCreate() {
 function openEdit(p: ProcView) {
   editing.value = p
   showForm.value = true
+}
+
+function reload() {
+  window.location.reload()
 }
 
 async function save(payload: ProcPayload) {
@@ -103,8 +112,14 @@ onBeforeUnmount(() => {
       <div class="brand">
         <h1>ProcMan</h1>
         <span class="muted">{{ procs.length }} processes · {{ running }} running</span>
+        <span v-if="daemon && daemon.cpu !== null && daemon.memory_bytes !== null" class="muted small">
+          daemon cpu {{ daemon.cpu.toFixed(1) }}% · mem {{ mem(daemon.memory_bytes) }}
+        </span>
       </div>
-      <button class="btn primary" @click="openCreate">+ Add process</button>
+      <div class="topbar-actions">
+        <button class="btn" @click="reload">Refresh</button>
+        <button class="btn primary" @click="openCreate">+ Add process</button>
+      </div>
     </header>
 
     <p v-if="error" class="banner error">{{ error }}</p>
@@ -210,6 +225,11 @@ onBeforeUnmount(() => {
   display: flex;
   align-items: baseline;
   gap: 12px;
+}
+.topbar-actions {
+  display: flex;
+  gap: 8px;
+  align-items: center;
 }
 h1 {
   margin: 0;
@@ -328,11 +348,18 @@ h1 {
   }
 
   .brand {
+    flex-wrap: wrap;
+    row-gap: 4px;
     width: 100%;
   }
 
-  .topbar .btn {
+  .topbar-actions {
     width: 100%;
+  }
+
+  .topbar-actions .btn {
+    flex: 1 1 0;
+    width: auto;
   }
 
   .card {

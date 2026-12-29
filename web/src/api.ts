@@ -21,6 +21,14 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 export const api = {
   list: () => request<ProcView[]>('/api/processes'),
 
+  status: () =>
+    request<{
+      pid: number
+      data_dir: string
+      cpu: number | null
+      memory_bytes: number | null
+    }>('/api/status'),
+
   create: (payload: ProcPayload) =>
     request<ProcView>('/api/processes', {
       method: 'POST',

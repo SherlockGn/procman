@@ -151,13 +151,19 @@ impl Manager {
                 return;
             };
             loop {
-                let pids: Vec<u32> = {
+                let mut pids: Vec<u32> = {
                     let rt = mgr.inner.runtime.lock().unwrap();
                     rt.values()
                         .filter(|r| r.state == State::Running)
                         .filter_map(|r| r.pid)
                         .collect()
                 };
+                // Also sample the daemon itself so its own CPU and memory can
+                // be shown next to the managed processes.
+                let self_pid = std::process::id();
+                if !pids.contains(&self_pid) {
+                    pids.push(self_pid);
+                }
                 let sys_pids: Vec<Pid> = pids.iter().map(|p| Pid::from_u32(*p)).collect();
                 if !sys_pids.is_empty() {
                     sys.refresh_processes(ProcessesToUpdate::Some(&sys_pids), true);
@@ -184,6 +190,16 @@ impl Manager {
 
     pub fn data_dir(&self) -> PathBuf {
         self.inner.logs_dir.parent().unwrap().to_path_buf()
+    }
+
+    /// Latest CPU and memory sample of the daemon process itself.
+    pub fn daemon_stats(&self) -> (Option<f32>, Option<u64>) {
+        let pid = std::process::id();
+        let stats = self.inner.stats.lock().unwrap();
+        match stats.get(&pid) {
+            Some(s) => (Some(s.cpu), Some(s.memory_bytes)),
+            None => (None, None),
+        }
     }
 
     pub fn log_path(&self, id: &str) -> PathBuf {
